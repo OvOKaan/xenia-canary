@@ -539,7 +539,6 @@ dword_result_t NtQueryFullAttributesFile_entry(
         obj_attribs->root_directory);
     assert_not_null(root_file);
     assert_true(root_file->type() == XObject::Type::File);
-    assert_always();
   }
 
   auto target_path = std::string(StripDosDevicesPrefix(
@@ -550,8 +549,15 @@ dword_result_t NtQueryFullAttributesFile_entry(
     return X_STATUS_OBJECT_NAME_INVALID;
   }
 
-  // Resolve the file using the virtual file system.
-  auto entry = kernel_state()->file_system()->ResolvePath(target_path);
+  // Resolve the file using the virtual file system. A name given with a root
+  // directory handle is relative to that directory, as in NtCreateFile.
+  vfs::Entry* root_entry = root_file ? root_file->entry() : nullptr;
+  auto resolve = [root_entry](const std::string_view path) {
+    return root_entry ? root_entry->ResolvePath(path)
+                      : kernel_state()->file_system()->ResolvePath(path);
+  };
+
+  auto entry = resolve(target_path);
   if (entry) {
     // Found.
     entry->update();
@@ -570,8 +576,7 @@ dword_result_t NtQueryFullAttributesFile_entry(
   // last name.
   auto folder_path = xe::utf8::find_base_guest_path(target_path);
 
-  if (!folder_path.empty() &&
-      !kernel_state()->file_system()->ResolvePath(folder_path)) {
+  if (!folder_path.empty() && !resolve(folder_path)) {
     return X_STATUS_OBJECT_PATH_NOT_FOUND;
   }
 
