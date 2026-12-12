@@ -1405,21 +1405,34 @@ void KernelState::CompleteOverlappedEx(uint32_t overlapped_ptr, X_RESULT result,
   XOverlappedSetResult(ptr, result);
   XOverlappedSetExtendedError(ptr, extended_error);
   XOverlappedSetLength(ptr, length);
-  // The event is left unsignaled when there is a completion routine.
   X_HANDLE event_handle = XOverlappedGetEvent(ptr);
-  if (event_handle && !XOverlappedGetCompletionRoutine(ptr)) {
+  uint32_t routine = XOverlappedGetCompletionRoutine(ptr);
+  // A routine outside the title's code can never run, so complete the request
+  // as if it had none: signal the event instead of queueing an APC that would
+  // only interrupt the thread's alertable wait.
+  if (routine && ((routine & 3) ||
+                  memory()->QueryRangeAccess(routine, 4) ==
+                      xe::memory::PageAccess::kNoAccess ||
+                  !processor()->LookupModule(routine))) {
+    XELOGW(
+        "CompleteOverlapped({:08X}): ignoring completion routine {:08X} "
+        "outside title code (event {:08X}, result {:08X})",
+        overlapped_ptr, routine, event_handle, result);
+    routine = 0;
+  }
+  // The event is left unsignaled when there is a completion routine.
+  if (event_handle && !routine) {
     auto ev = object_table()->LookupObject<XEvent>(event_handle);
     assert_not_null(ev);
     if (ev) {
       ev->Set(0, false);
     }
   }
-  if (XOverlappedGetCompletionRoutine(ptr)) {
+  if (routine) {
     X_HANDLE thread_handle = XOverlappedGetContext(ptr);
     auto thread = object_table()->LookupObject<XThread>(thread_handle);
     if (thread) {
       // Queue APC on the thread that requested the overlapped operation.
-      uint32_t routine = XOverlappedGetCompletionRoutine(ptr);
       thread->EnqueueApc(routine, result, length, overlapped_ptr);
     }
   }
